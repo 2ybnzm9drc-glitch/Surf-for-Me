@@ -125,21 +125,26 @@ label{display:block;font-size:14px;font-weight:600;margin:10px 0 4px}
 <script>
 {
 const PRESETS=[
- {name:"Pornichet",lat:47.256,lon:-2.352,face:190,tide:"mid"},
- {name:"La Govelle (Batz-sur-Mer)",lat:47.268,lon:-2.455,face:215,tide:"mid"},
- {name:"La Courance (Saint-Nazaire)",lat:47.258,lon:-2.290,face:180,tide:"mid"},
- {name:"Saint-Brevin – Les Rochelets",lat:47.236,lon:-2.172,face:260,tide:"mid"},
- {name:"Saint-Brevin – Le Pointeau",lat:47.214,lon:-2.176,face:255,tide:"mid"}];
+ {name:"Pornichet",lat:47.256,lon:-2.352,face:190,tide:"high",coef:.6},
+ {name:"La Govelle (Batz-sur-Mer)",lat:47.268,lon:-2.455,face:215,tide:"mid",coef:.9},
+ {name:"La Courance (Saint-Nazaire)",lat:47.258,lon:-2.290,face:180,tide:"mid",coef:.5},
+ {name:"Saint-Brevin – Les Rochelets",lat:47.236,lon:-2.172,face:260,tide:"mid",coef:.7},
+ {name:"Saint-Brevin – Le Pointeau",lat:47.214,lon:-2.176,face:255,tide:"mid",coef:.7}];
 const TIDES={low:"Marée basse",mid:"Mi-marée",high:"Marée haute",any:"Peu importe"};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 let spots=store.get("surf.spots2",null)||PRESETS.map(p=>({...p}));
 let cur=store.get("surf.cur",0);if(!spots[cur])cur=0;
-let level=store.get("surf.level","debutant");
+let level=store.get("surf.level","moyen");
+if(!store.get("surf.mig3",false)){ // mise à jour : coefficients, Pornichet marée haute, niveau débutant confirmé
+  spots.forEach(sp=>{const p=PRESETS.find(x=>x.name===sp.name);if(p&&sp.coef==null){sp.coef=p.coef;if(sp.tide==="mid")sp.tide=p.tide}});
+  if(level==="debutant")level="moyen";store.set("surf.spots2",spots);store.set("surf.level",level);store.set("surf.mig3",true)}
+const LVNAME={debutant:"débutant",moyen:"débutant confirmé",inter:"intermédiaire"};
 let data=null,dayIdx=0;
 
 const LV={debutant:{hMin:.4,hIdeal:[.5,1.0],hMax:1.4,pIdeal:[7,11]},
+          moyen:{hMin:.45,hIdeal:[.6,1.2],hMax:1.7,pIdeal:[7,12]},
           inter:{hMin:.6,hIdeal:[.8,1.6],hMax:2.2,pIdeal:[8,13]}};
 const DIRS=["N","NE","E","SE","S","SO","O","NO"];
 const dirName=d=>DIRS[Math.round(((d%360)+360)%360/45)%8];
@@ -178,14 +183,14 @@ const lab=s=>s>=7?"Top":s>=4.5?"Faisable":"Bof";
 
 const cache={};
 async function fetchSpot(sp){
-  const k=sp.lat+","+sp.lon+","+sp.face+","+sp.tide+","+level;if(cache[k]&&Date.now()-cache[k].at<15*60e3)return cache[k].v;
+  const k=sp.lat+","+sp.lon+","+sp.face+","+sp.tide+","+(sp.coef??1)+","+level;if(cache[k]&&Date.now()-cache[k].at<15*60e3)return cache[k].v;
   const m=`https://marine-api.open-meteo.com/v1/marine?latitude=${sp.lat}&longitude=${sp.lon}&hourly=wave_height,wave_period,wave_direction,sea_level_height_msl,sea_surface_temperature&timezone=auto&forecast_days=7&cell_selection=sea`;
   const w=`https://api.open-meteo.com/v1/forecast?latitude=${sp.lat}&longitude=${sp.lon}&hourly=temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,is_day&wind_speed_unit=kmh&timezone=auto&forecast_days=7`;
   const [a,b]=await Promise.all([fetch(m).then(r=>{if(!r.ok)throw Error("vagues "+r.status);return r.json()}),fetch(w).then(r=>{if(!r.ok)throw Error("météo "+r.status);return r.json()})]);
   const v=build(a,b,sp);cache[k]={at:Date.now(),v};return v}
 const todayStr=()=>{const n=new Date();return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,"0")}-${String(n.getDate()).padStart(2,"0")}`};
 async function load(keepDay){
-  const sp=spots[cur];$("sub").textContent=sp.name+" · "+(level==="debutant"?"niveau débutant":"niveau intermédiaire");
+  const sp=spots[cur];$("sub").textContent=sp.name+" · "+"niveau "+LVNAME[level];
   $("err").style.display="none";if(!data||data.sp!==sp)$("verdict").innerHTML='<p class="muted">Récupération des prévisions…</p>';
   try{data=await fetchSpot(sp);
     if(keepDay==null)dayIdx=Math.max(0,data.days.findIndex(d=>d.d===todayStr()));else dayIdx=keepDay;
@@ -197,7 +202,7 @@ async function loadBest(){
   const now=Date.now(),list=[];
   res.forEach((r,si)=>{if(r.status!=="fulfilled")return;
     r.value.days.forEach((D,di)=>{const fut=D.h.filter(h=>new Date(h.t).getTime()>now-30*60e3);
-      const w=windows(fut)[0];if(w)list.push({si,di,d:D.d,p:peak(w)})})});
+      const w=windows(fut)[0];if(w)list.push({si,di,d:D.d,p:peak(w,r.value.ext,spots[si])})})});
   list.sort((x,y)=>y.p.avg-x.p.avg||x.d.localeCompare(y.d));
   // un seul créneau par jour, pour étaler sur la semaine
   const seen=new Set(),top=[];for(const x of list){if(seen.has(x.d))continue;seen.add(x.d);top.push(x);if(top.length>=5)break}
@@ -207,15 +212,23 @@ async function loadBest(){
   const bestAvg=Math.max(...top.map(x=>x.p.avg));const bestX=top.find(x=>x.p.avg===bestAvg);
   $("best").innerHTML=top.map(x=>{const h=x.p.m,sp=spots[x.si],[,wl]=windType(h.wd,sp.face);
     return`<button class="slot" data-s="${x.si}" data-d="${x.di}"${x===bestX?' style="border:2px solid var(--good)"':' style="border:1px solid var(--line)"'}>
-    <span class="when"><small>${esc(dayLabel(x.d))}</small>${hh(x.p.a.t)}–${endH(x.p.b.t)}</span>
+    <span class="when"><small>${esc(dayLabel(x.d))}</small>${x.p.ideal}<small style="text-transform:none">bien de ${hh(x.p.a.t)} à ${endH(x.p.b.t)}</small></span>
     <span class="info"><span class="where">${esc(sp.name)}</span>${x===bestX?' <span class="pill" style="background:var(--coral)">Le meilleur</span>':""}<br>
-    <span class="det">${fmt(h.wh)} m · ${fmt(h.wp,0)} s · vent ${fmt(h.ws,0)} km/h ${esc(wl.toLowerCase())} · ${esc(tideTxt(h))}</span></span>
+    <span class="det">${fmt(h.wh)} m · ${fmt(h.wp,0)} s · vent ${fmt(h.ws,0)} km/h ${esc(wl.toLowerCase())} · ${esc(x.p.why||tideTxt(h))}</span></span>
     <span class="pill" style="background:${col(x.p.avg)}">${fmt(x.p.avg,0)}/10</span></button>`}).join("")}
 
-function peak(w){ // meilleur bloc de 2 à 3 heures dans le créneau
-  const L=Math.min(3,w.hs.length);let bi=0,ba=-1;
-  for(let i=0;i+L<=w.hs.length;i++){const a=w.hs.slice(i,i+L).reduce((t,h)=>t+h.s,0)/L;if(a>ba){ba=a;bi=i}}
-  const blk=w.hs.slice(bi,bi+L);return{a:blk[0],b:blk[L-1],m:blk[Math.floor((L-1)/2)],avg:Math.round(ba*10)/10}}
+function peak(w,ext,sp){ // heure idéale précise + plage où c'est vraiment bien
+  const tgt=sp.tide==="low"?.15:sp.tide==="high"?.85:.5;
+  const hb=w.hs.reduce((x,y)=>y.s>x.s||(y.s===x.s&&Math.abs((y.tf??.5)-tgt)<Math.abs((x.tf??.5)-tgt))?y:x);
+  const thr=Math.max(6,hb.s-1.5),good=w.hs.filter(h=>h.s>=thr);
+  const st=good[0]||hb,en=good[good.length-1]||hb;
+  let ideal=hb.t.slice(11,13)*60,why="";
+  if(sp.tide==="high"||sp.tide==="low"){const day=hb.t.slice(0,10),lo=+st.t.slice(11,13)*60-60,hi=+en.t.slice(11,13)*60+120;
+    const e=ext.find(e=>e.hi===(sp.tide==="high")&&e.t.startsWith(day)&&e.min>=lo&&e.min<=hi);
+    if(e){ideal=Math.min(Math.max(e.min,lo+60),hi-60);why=(e.hi?"pleine mer ":"basse mer ")+e.lab}}
+  const ih=w.hs.reduce((x,y)=>Math.abs(+y.t.slice(11,13)*60-ideal)<Math.abs(+x.t.slice(11,13)*60-ideal)?y:x);
+  return{a:st,b:en,m:ih,ideal:hm(ideal),why,avg:Math.round(Math.max(ih.s,hb.s-.5)*10)/10}}
+const hm=m=>{m=((m%1440)+1440)%1440;return String(Math.floor(m/60)).padStart(2,"0")+"h"+String(m%60).padStart(2,"0")};
 const endH=t=>String((+t.slice(11,13)+1)%24).padStart(2,"0")+"h00";
 function dayLabel(d){const t=todayStr(),dt=new Date(d+"T12:00"),tm=new Date(t+"T12:00");const n=Math.round((dt-tm)/864e5);
   return n===0?"Aujourd'hui":n===1?"Demain":dt.toLocaleDateString("fr-FR",{weekday:"long",day:"numeric"})}
@@ -224,11 +237,14 @@ function build(a,b,sp){
   const H=a.hourly,W=b.hourly,lvl=H.sea_level_height_msl||[];
   const ext=[];for(let i=1;i<lvl.length-1;i++){const v=lvl[i];if(v==null)continue;
     if(v>=lvl[i-1]&&v>lvl[i+1])ext.push({i,t:H.time[i],v,hi:true});else if(v<=lvl[i-1]&&v<lvl[i+1])ext.push({i,t:H.time[i],v,hi:false})}
+  ext.forEach(e=>{const a=lvl[e.i-1],b=lvl[e.i],c=lvl[e.i+1],den=a-2*b+c;const off=den?Math.max(-.5,Math.min(.5,(a-c)/(2*den))):0; // interpolation à la minute
+    e.min=+e.t.slice(11,13)*60+Math.round(off*60);e.lab=hm(e.min)});
   const hours=H.time.map((t,i)=>{
     let tf=null,rising=null;const prev=[...ext].reverse().find(e=>e.i<=i),next=ext.find(e=>e.i>i);
     if(prev&&next&&lvl[i]!=null){const lo=Math.min(prev.v,next.v),hi=Math.max(prev.v,next.v);tf=hi>lo?(lvl[i]-lo)/(hi-lo):.5;rising=next.hi}
     const j=W.time.indexOf(t);
-    return{t,i,wh:H.wave_height[i],wp:H.wave_period[i],wdir:H.wave_direction[i],sst:H.sea_surface_temperature?.[i],lvl:lvl[i],tf,rising,
+    const raw=H.wave_height[i];
+    return{t,i,whRaw:raw,wh:raw==null?null:raw*(sp.coef??1),wp:H.wave_period[i],wdir:H.wave_direction[i],sst:H.sea_surface_temperature?.[i],lvl:lvl[i],tf,rising,
       ws:W.wind_speed_10m[j],wd:W.wind_direction_10m[j],gust:W.wind_gusts_10m[j],temp:W.temperature_2m[j],wcode:W.weather_code[j],day:W.is_day[j]===1}});
   hours.forEach(h=>Object.assign(h,score(h,sp)));
   const days=[];hours.forEach(h=>{const d=h.t.slice(0,10);let D=days.find(x=>x.d===d);if(!D)days.push(D={d,h:[]});D.h.push(h)});
@@ -245,11 +261,11 @@ function tideTxt(h){if(h.tf==null)return"–";const p=h.tf<.25?"basse":h.tf>.75?
 function render(){
   const D=data.days[dayIdx],sp=data.sp;
   // verdict
-  const best=D.best[0];const ref=best?best.hs.reduce((x,y)=>y.s>x.s?y:x):D.h.filter(h=>h.day).reduce((x,y)=>y.s>x.s?y:x,D.h[12]);
+  const best=D.best[0];const ref=best?peak(best,data.ext,sp).m:D.h.filter(h=>h.day).reduce((x,y)=>y.s>x.s?y:x,D.h[12]);
   const [,wtl]=windType(ref.wd,sp.face);
   $("verdict").innerHTML=`<div class="muted" style="text-transform:capitalize">${esc(dayName(D.d))}</div>
    <div class="big" style="color:${col(D.max)}">${best?esc(lab(best.max)):"Pas pour aujourd'hui"}</div>
-   <p style="margin:10px 0 0;font-size:17px">${best?`Le meilleur moment : <b style="font-size:22px">${hh(peak(best).a.t)} – ${endH(peak(best).b.t)}</b><br><span class="muted">Surfable de ${hh(best.a.t)} à ${endH(best.b.t)} · note max ${fmt(best.max,0)}/10</span>`:`Aucun créneau adapté au niveau ${level==="debutant"?"débutant":"intermédiaire"} : ${esc(ref.why.slice(0,2).join(", ")||"conditions moyennes")}.`}</p>
+   <p style="margin:10px 0 0;font-size:17px">${best?`${(()=>{const P=peak(best,data.ext,sp);return`Va à l'eau vers <b style="font-size:26px">${P.ideal}</b>${P.why?` <span class="muted">(${esc(P.why)})</span>`:""}<br>Vraiment bien de <b>${hh(P.a.t)} à ${endH(P.b.t)}</b><br><span class="muted">Surfable de ${hh(best.a.t)} à ${endH(best.b.t)} · note max ${fmt(best.max,0)}/10</span>`})()}`:`Aucun créneau adapté au niveau ${LVNAME[level]} : ${esc(ref.why.slice(0,2).join(", ")||"conditions moyennes")}.`}</p>
    ${D.best.length>1?`<p class="muted" style="margin:4px 0 0">Autre(s) créneau(x) : ${D.best.slice(1,3).map(w=>hh(w.a.t)+"–"+hh(w.b.t)).join(", ")}</p>`:""}
    <div class="stats">
     <div class="stat"><b>${fmt(ref.wh)} m</b><span>vagues · ${fmt(ref.wp,0)} s</span></div>
@@ -257,7 +273,7 @@ function render(){
     <div class="stat"><b>${esc(tideTxt(ref))}</b><span>marée à ${hh(ref.t)}</span></div>
     <div class="stat"><b>${fmt(ref.sst,0)}°C</b><span>eau · air ${fmt(ref.temp,0)}°C</span></div>
    </div>
-   <p class="muted" style="margin:12px 0 0">Marées du jour : ${D.ext.map(e=>`${e.hi?"PM":"BM"} ${hh(e.t)}`).join(" · ")||"–"}${(()=>{const s=ref.sst;return s==null?"":` · Combi conseillée : ${s<13?"5/4 + chaussons":s<16?"4/3":s<19?"3/2":"shorty"}`})()}</p>`;
+   <p class="muted" style="margin:12px 0 0">Marées du jour : ${D.ext.map(e=>`${e.hi?"PM":"BM"} ${e.lab}`).join(" · ")||"–"}${(()=>{const s=ref.sst;return s==null?"":` · Combi conseillée : ${s<13?"5/4 + chaussons":s<16?"4/3":s<19?"3/2":"shorty"}`})()}</p>`;
   $("chartTitle").textContent="Marée et créneaux · "+dayName(D.d);
   drawChart();
   // jours
@@ -287,7 +303,7 @@ function drawChart(){
   hs.forEach((h,i)=>{if(!h.day)g+=`<rect x="${x(i)-bw/2}" y="${pt}" width="${bw}" height="${ch}" fill="currentColor" opacity=".06"/>`});
   // extrêmes
   D.ext.forEach(e=>{const i=hs.findIndex(h=>h.t===e.t);if(i<0)return;const X=x(i),Y=y(e.v);
-    g+=`<circle cx="${X}" cy="${Y}" r="4" fill="var(--sea)"/><text x="${Math.min(Math.max(X,34),W-34)}" y="${e.hi?Y+20:Y-10}" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">${e.hi?"PM":"BM"} ${hh(e.t)}</text>`});
+    g+=`<circle cx="${X}" cy="${Y}" r="4" fill="var(--sea)"/><text x="${Math.min(Math.max(X,34),W-34)}" y="${e.hi?Y+20:Y-10}" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">${e.hi?"PM":"BM"} ${e.lab}</text>`});
   // barres de note
   const by=pt+ch+10;hs.forEach((h,i)=>{g+=`<rect x="${x(i)-bw/2+1}" y="${by}" width="${Math.max(bw-2,1)}" height="${barH}" rx="3" fill="${h.day?col(h.s):"currentColor"}" opacity="${h.day?1:.12}"><title>${hh(h.t)} : ${fmt(h.s,0)}/10, ${fmt(h.wh)} m</title></rect>`});
   // heures
@@ -321,16 +337,19 @@ $("addBtn").onclick=()=>{
 
 $("setBtn").onclick=()=>{const s=spots[cur];
   openDlg(`<h2>Réglages</h2>
-  <label for="lv">Mon niveau</label><select id="lv" style="width:100%"><option value="debutant"${level==="debutant"?" selected":""}>Débutant (mousse, petites vagues)</option><option value="inter"${level==="inter"?" selected":""}>Intermédiaire (je prends des vertes)</option></select>
+  <label for="lv">Mon niveau</label><select id="lv" style="width:100%"><option value="debutant"${level==="debutant"?" selected":""}>Débutant (mousse, petites vagues)</option><option value="moyen"${level==="moyen"?" selected":""}>Débutant confirmé (je tiens debout, je longe la vague)</option><option value="inter"${level==="inter"?" selected":""}>Intermédiaire (je prends des vertes)</option></select>
   <h3 style="margin-top:18px;font-size:18px">Spot : ${esc(s.name)}</h3>
   <label for="nm">Nom</label><input id="nm" value="${esc(s.name)}" style="width:100%">
   <label for="fc">La plage regarde vers (côté mer)</label><select id="fc" style="width:100%">${faceOpts(s.face)}</select>
   <p class="muted" style="margin:4px 0 0">Sert à savoir si le vent est offshore. Pornichet / La Courance : Sud. La Govelle : Sud-Ouest. Saint-Brevin : Ouest.</p>
+  <label for="cf">Correction des vagues sur ce spot : <span id="cfv">×${fmt(s.coef??1)}</span></label><input id="cf" type="range" min="0.3" max="1.5" step="0.1" value="${s.coef??1}" style="width:100%;padding:0">
+  <p class="muted" style="margin:4px 0 0">Spot abrité, vagues plus petites que ce que dit l'app (ou que Surfline) : baisse. Exemple : l'app dit 1 m et tu vois 0,5 m → ×0,5.</p>
   <label for="td">Marée préférée sur ce spot</label><select id="td" style="width:100%">${tideOpts(s.tide||"mid")}</select>
   <div style="display:flex;gap:8px;justify-content:space-between;margin-top:18px;flex-wrap:wrap">
    <button id="del" style="color:var(--bad)"${spots.length<2?" disabled":""}>Supprimer ce spot</button>
    <span style="display:flex;gap:8px"><button data-close>Annuler</button><button id="ok" style="background:var(--sea);color:#fff;border-color:var(--sea)">Enregistrer</button></span></div>`);
-  $("ok").onclick=()=>{level=$("lv").value;Object.assign(s,{name:$("nm").value.trim()||s.name,face:+$("fc").value,tide:$("td").value});save();fillSel();closeDlg();load();loadBest()};
+  $("ok").onclick=()=>{level=$("lv").value;Object.assign(s,{name:$("nm").value.trim()||s.name,face:+$("fc").value,tide:$("td").value,coef:+$("cf").value});save();fillSel();closeDlg();load();loadBest()};
+  $("cf").oninput=e=>{$("cfv").textContent="×"+fmt(+e.target.value)};
   $("del").onclick=()=>{spots.splice(cur,1);cur=0;save();fillSel();closeDlg();load();loadBest()}};
 
 $("spotSel").onchange=e=>{cur=+e.target.value;save();load()};
